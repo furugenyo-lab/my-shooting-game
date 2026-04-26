@@ -2,11 +2,11 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <title>Gradius Style - Damage Sound Update</title>
+    <title>Gradius Style - UX & Experience Update</title>
     <script src="https://cdn.jsdelivr.net/npm/p5@1.4.0/lib/p5.js"></script>
     <style>
         body { margin: 0; padding: 0; display: flex; justify-content: center; align-items: center; height: 100vh; background: #000; overflow: hidden; }
-        canvas { border: 2px solid #555; box-shadow: 0 0 50px rgba(255,0,0,0.1); }
+        canvas { border: 2px solid #555; }
     </style>
 </head>
 <body>
@@ -15,6 +15,8 @@ let player, boss = null;
 let bullets = [], enemyBullets = [], enemies = [], powerUps = [], stars = [];
 let score = 0, life = 3, powerLevel = 0, gameState = "PLAY";
 let clearTimer = 0;
+let gameOverTimer = 0; // ゲームオーバー時の入力禁止用タイマー
+
 const BOSS_APPEAR_SCORE = 3000;
 const BOSS_MAX_HP = 150;
 
@@ -25,7 +27,6 @@ function playSound(freq, type, duration, volume = 0.1) {
   const gain = audioCtx.createGain();
   osc.type = type;
   osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
-  // 音の終わりの減衰
   gain.gain.setValueAtTime(volume, audioCtx.currentTime);
   gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
   osc.connect(gain);
@@ -36,16 +37,30 @@ function playSound(freq, type, duration, volume = 0.1) {
 
 function setup() {
   createCanvas(600, 400);
-  player = new Player();
+  resetVariables();
   for (let i = 0; i < 80; i++) stars.push({x: random(width), y: random(height), size: random(1, 3), speed: random(0.5, 4)});
+}
+
+function resetVariables() {
+  player = new Player();
+  bullets = []; enemyBullets = []; enemies = []; powerUps = []; boss = null;
+  score = 0; life = 3; powerLevel = 0; gameState = "PLAY"; clearTimer = 0; gameOverTimer = 0;
 }
 
 function draw() {
   background(5, 5, 20);
-  drawStars();
-  if (gameState === "PLAY" || gameState === "ENDING") updateGame();
-  else if (gameState === "GAMEOVER") showGameOver();
-  else if (gameState === "CLEAR") showClear();
+  
+  // ゲームオーバー時は星を止める
+  let starMove = (gameState !== "GAMEOVER");
+  drawStars(starMove);
+
+  if (gameState === "PLAY" || gameState === "ENDING") {
+    updateGame();
+  } else if (gameState === "GAMEOVER") {
+    updateGameOver();
+  } else if (gameState === "CLEAR") {
+    showClear();
+  }
   drawUI();
 }
 
@@ -59,17 +74,15 @@ function updateGame() {
   }
   player.display();
 
-  // 自機弾の処理
+  // 自機弾とボスの判定
   for (let i = bullets.length - 1; i >= 0; i--) {
     bullets[i].update(); bullets[i].display();
     if (boss && gameState === "PLAY") {
       if (boss.weakPointHit(bullets[i])) {
-        boss.hp--; boss.hitTimer = 5;
-        playSound(600, 'square', 0.05); 
-        bullets.splice(i, 1);
+        boss.hp--; boss.hitTimer = 5; playSound(600, 'square', 0.05); bullets.splice(i, 1);
         if (boss.hp <= 0) {
           score += 10000; gameState = "ENDING"; clearTimer = 0;
-          playSound(150, 'sawtooth', 0.8, 0.2); 
+          playSound(150, 'sawtooth', 1.0, 0.2);
         }
         continue;
       } else if (boss.armorHit(bullets[i])) { bullets.splice(i, 1); continue; }
@@ -77,16 +90,13 @@ function updateGame() {
     if (bullets[i] && bullets[i].x > width) bullets.splice(i, 1);
   }
 
-  // 敵・当たり判定
-  updateEnemiesAndBullets();
+  // 敵・弾の更新
+  handleEnemiesAndHazards();
 
   if (score >= BOSS_APPEAR_SCORE && !boss) boss = new Boss();
-
   if (boss) {
     boss.update(); boss.display();
-    if (gameState === "PLAY" && player.hits(boss)) {
-      playerHitEffect();
-    }
+    if (gameState === "PLAY" && player.hits(boss)) playerHitEffect();
   }
 
   for (let i = powerUps.length - 1; i >= 0; i--) {
@@ -97,22 +107,11 @@ function updateGame() {
   }
 }
 
-// プレイヤーがダメージを受けた時の共通処理
-function playerHitEffect() {
-  life--;
-  playSound(100, 'sawtooth', 0.3, 0.3); // ダメージ音（低くて唸る音）
-  if (life <= 0) {
-    gameState = "GAMEOVER";
-    playSound(50, 'sawtooth', 1.0, 0.4); // ゲームオーバー音
-  }
-}
-
-function updateEnemiesAndBullets() {
+function handleEnemiesAndHazards() {
   for (let i = enemyBullets.length - 1; i >= 0; i--) {
     enemyBullets[i].update(); enemyBullets[i].display();
     if (gameState === "PLAY" && player.hits(enemyBullets[i])) {
-      enemyBullets.splice(i, 1);
-      playerHitEffect();
+      enemyBullets.splice(i, 1); playerHitEffect();
     }
     if (enemyBullets[i] && enemyBullets[i].x < -20) enemyBullets.splice(i, 1);
   }
@@ -123,9 +122,7 @@ function updateEnemiesAndBullets() {
   for (let i = enemies.length - 1; i >= 0; i--) {
     enemies[i].update(); enemies[i].display();
     if (gameState === "PLAY" && player.hits(enemies[i])) {
-      enemies.splice(i, 1);
-      playerHitEffect();
-      continue;
+      enemies.splice(i, 1); playerHitEffect(); continue;
     }
     for (let j = bullets.length - 1; j >= 0; j--) {
       if (enemies[i] && enemies[i].bulletHits(bullets[j])) {
@@ -137,6 +134,35 @@ function updateEnemiesAndBullets() {
   }
 }
 
+function playerHitEffect() {
+  life--;
+  if (life <= 0) {
+    gameState = "GAMEOVER";
+    gameOverTimer = 120; // 120フレーム（約2秒）待機
+    playSound(60, 'sawtooth', 1.2, 0.4); // 重い爆発音
+  } else {
+    playSound(120, 'sawtooth', 0.3, 0.2); // ダメージ音
+  }
+}
+
+function updateGameOver() {
+  // 画面を暗く赤っぽくする
+  fill(50, 0, 0, 100); rect(width/2, height/2, width, height);
+  
+  if (gameOverTimer > 0) {
+    gameOverTimer--;
+    // 「やられた！」という演出の間は文字を出さない
+    fill(255, 100, 100); textAlign(CENTER); textSize(50);
+    text("CRASHED...", width/2, height/2);
+  } else {
+    // 2秒経ったらリスタートを許可する
+    fill(255, 0, 0); textAlign(CENTER); textSize(50);
+    text("GAME OVER", width/2, height/2 - 20);
+    fill(255); textSize(20);
+    text("Click to Retry", width/2, height/2 + 40);
+  }
+}
+
 function mousePressed() {
   if (gameState === "PLAY") {
     playSound(1500, 'sine', 0.02, 0.05);
@@ -145,13 +171,22 @@ function mousePressed() {
     for (let i = 0; i < opt; i++) {
       let p = player.getOptionPos(i); fireBullet(p.x, p.y);
     }
-  } else if (gameState === "GAMEOVER" || gameState === "CLEAR") {
-    resetGame();
+  } else if (gameState === "GAMEOVER") {
+    if (gameOverTimer <= 0) resetVariables(); // タイマー終了時のみリセット可能
+  } else if (gameState === "CLEAR") {
+    resetVariables();
   }
 }
 
 function fireBullet(x, y) { bullets.push(new Bullet(x + 20, y, 12)); }
-function drawStars() { fill(255); noStroke(); for (let s of stars) { s.x -= s.speed; if (s.x < 0) s.x = width; ellipse(s.x, s.y, s.size); } }
+function drawStars(move) {
+  fill(255); noStroke();
+  for (let s of stars) {
+    if (move) s.x -= s.speed;
+    if (s.x < 0) s.x = width;
+    ellipse(s.x, s.y, s.size);
+  }
+}
 
 function drawUI() {
   fill(0, 150); noStroke(); rect(width/2, 20, width, 40);
@@ -197,7 +232,7 @@ class Boss {
       this.y += sin(frameCount * 0.03) * 2;
       let rate = this.hp < BOSS_MAX_HP/2 ? 35 : 60;
       if (frameCount % rate === 0) enemyBullets.push(new EnemyBullet(this.x - 40, this.y));
-    } else {
+    } else if (gameState === "ENDING") {
       this.x += random(-4, 4); this.y += random(-4, 4);
     }
   }
@@ -217,9 +252,7 @@ class Bullet { constructor(x,y,s) {this.x=x;this.y=y;this.s=s;} update(){this.x+
 class EnemyBullet { constructor(x,y){this.x=x;this.y=y;this.r=10;} update(){this.x-=5.5;} display(){fill(255,50,0);ellipse(this.x,this.y,20);fill(255,200,0);ellipse(this.x,this.y,12);} }
 class PowerUp { constructor(x,y){this.x=x;this.y=y;} update(){this.x-=2;} display(){fill(255,0,0);stroke(255);ellipse(this.x,this.y,22,16);noStroke();} }
 
-function resetGame() { score=0; life=3; powerLevel=0; enemies=[]; bullets=[]; enemyBullets=[]; powerUps=[]; boss=null; gameState="PLAY"; clearTimer=0; }
-function showGameOver() { fill(0,180); rect(width/2, height/2, width, height); fill(255, 50, 50); textAlign(CENTER); textSize(40); text("GAME OVER", width/2, height/2); }
-function showClear() { fill(0,220); rect(width/2, height/2, width, height); fill(255, 215, 0); textAlign(CENTER); textSize(40); text("MISSION COMPLETE", width/2, height/2-20); }
+function showClear() { fill(0,220); rect(width/2, height/2, width, height); fill(255, 215, 0); textAlign(CENTER); textSize(40); text("MISSION COMPLETE", width/2, height/2-20); fill(255); textSize(20); text(`FINAL SCORE: ${score}`, width/2, height/2+30); text("Click to Re-orbit", width/2, height/2 + 80); }
 </script>
 </body>
 </html>
