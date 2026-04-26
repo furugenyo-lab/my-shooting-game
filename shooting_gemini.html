@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Gradius Style - Damage Sound Update</title>
+    <script src="https://cdn.jsdelivr.net/npm/p5@1.4.0/lib/p5.js"></script>
+    <style>
+        body { margin: 0; padding: 0; display: flex; justify-content: center; align-items: center; height: 100vh; background: #000; overflow: hidden; }
+        canvas { border: 2px solid #555; box-shadow: 0 0 50px rgba(255,0,0,0.1); }
+    </style>
+</head>
+<body>
+<script>
+let player, boss = null;
+let bullets = [], enemyBullets = [], enemies = [], powerUps = [], stars = [];
+let score = 0, life = 3, powerLevel = 0, gameState = "PLAY";
+let clearTimer = 0;
+const BOSS_APPEAR_SCORE = 3000;
+const BOSS_MAX_HP = 150;
+
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playSound(freq, type, duration, volume = 0.1) {
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+  // 音の終わりの減衰
+  gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + duration);
+}
+
+function setup() {
+  createCanvas(600, 400);
+  player = new Player();
+  for (let i = 0; i < 80; i++) stars.push({x: random(width), y: random(height), size: random(1, 3), speed: random(0.5, 4)});
+}
+
+function draw() {
+  background(5, 5, 20);
+  drawStars();
+  if (gameState === "PLAY" || gameState === "ENDING") updateGame();
+  else if (gameState === "GAMEOVER") showGameOver();
+  else if (gameState === "CLEAR") showClear();
+  drawUI();
+}
+
+function updateGame() {
+  if (gameState === "ENDING") {
+    player.autoDrive();
+    clearTimer++;
+    if (clearTimer > 180) gameState = "CLEAR";
+  } else {
+    player.update();
+  }
+  player.display();
+
+  // 自機弾の処理
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    bullets[i].update(); bullets[i].display();
+    if (boss && gameState === "PLAY") {
+      if (boss.weakPointHit(bullets[i])) {
+        boss.hp--; boss.hitTimer = 5;
+        playSound(600, 'square', 0.05); 
+        bullets.splice(i, 1);
+        if (boss.hp <= 0) {
+          score += 10000; gameState = "ENDING"; clearTimer = 0;
+          playSound(150, 'sawtooth', 0.8, 0.2); 
+        }
+        continue;
+      } else if (boss.armorHit(bullets[i])) { bullets.splice(i, 1); continue; }
+    }
+    if (bullets[i] && bullets[i].x > width) bullets.splice(i, 1);
+  }
+
+  // 敵・当たり判定
+  updateEnemiesAndBullets();
+
+  if (score >= BOSS_APPEAR_SCORE && !boss) boss = new Boss();
+
+  if (boss) {
+    boss.update(); boss.display();
+    if (gameState === "PLAY" && player.hits(boss)) {
+      playerHitEffect();
+    }
+  }
+
+  for (let i = powerUps.length - 1; i >= 0; i--) {
+    powerUps[i].update(); powerUps[i].display();
+    if (gameState === "PLAY" && player.collects(powerUps[i])) {
+      powerLevel++; playSound(1000, 'sine', 0.1); powerUps.splice(i, 1);
+    }
+  }
+}
+
+// プレイヤーがダメージを受けた時の共通処理
+function playerHitEffect() {
+  life--;
+  playSound(100, 'sawtooth', 0.3, 0.3); // ダメージ音（低くて唸る音）
+  if (life <= 0) {
+    gameState = "GAMEOVER";
+    playSound(50, 'sawtooth', 1.0, 0.4); // ゲームオーバー音
+  }
+}
+
+function updateEnemiesAndBullets() {
+  for (let i = enemyBullets.length - 1; i >= 0; i--) {
+    enemyBullets[i].update(); enemyBullets[i].display();
+    if (gameState === "PLAY" && player.hits(enemyBullets[i])) {
+      enemyBullets.splice(i, 1);
+      playerHitEffect();
+    }
+    if (enemyBullets[i] && enemyBullets[i].x < -20) enemyBullets.splice(i, 1);
+  }
+
+  let shouldSpawn = !boss || (boss && boss.hp < BOSS_MAX_HP / 2);
+  if (gameState === "PLAY" && shouldSpawn && frameCount % 40 === 0) enemies.push(new Enemy());
+
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    enemies[i].update(); enemies[i].display();
+    if (gameState === "PLAY" && player.hits(enemies[i])) {
+      enemies.splice(i, 1);
+      playerHitEffect();
+      continue;
+    }
+    for (let j = bullets.length - 1; j >= 0; j--) {
+      if (enemies[i] && enemies[i].bulletHits(bullets[j])) {
+        playSound(800, 'sine', 0.05);
+        if (enemies[i].isRed) powerUps.push(new PowerUp(enemies[i].x, enemies[i].y));
+        enemies.splice(i, 1); bullets.splice(j, 1); score += 100; break;
+      }
+    }
+  }
+}
+
+function mousePressed() {
+  if (gameState === "PLAY") {
+    playSound(1500, 'sine', 0.02, 0.05);
+    fireBullet(player.x, player.y);
+    let opt = min(floor(powerLevel / 2), 4);
+    for (let i = 0; i < opt; i++) {
+      let p = player.getOptionPos(i); fireBullet(p.x, p.y);
+    }
+  } else if (gameState === "GAMEOVER" || gameState === "CLEAR") {
+    resetGame();
+  }
+}
+
+function fireBullet(x, y) { bullets.push(new Bullet(x + 20, y, 12)); }
+function drawStars() { fill(255); noStroke(); for (let s of stars) { s.x -= s.speed; if (s.x < 0) s.x = width; ellipse(s.x, s.y, s.size); } }
+
+function drawUI() {
+  fill(0, 150); noStroke(); rect(width/2, 20, width, 40);
+  fill(255); textSize(16); textAlign(LEFT, CENTER); text(`SCORE: ${score}`, 20, 25);
+  let opt = min(floor(powerLevel / 2), 4);
+  fill(opt >= 4 ? [255, 215, 0] : 255); text(`OPTIONS: ${opt}`, 180, 25);
+  fill(255); text("LIFE:", 420, 25);
+  for(let i = 0; i < life; i++) { fill(255, 50, 50); rect(475 + i*22, 20, 15, 15, 3); }
+  if (boss && gameState === "PLAY") {
+    fill(50); rect(width/2, height-20, 204, 14, 7);
+    let gw = map(boss.hp, 0, BOSS_MAX_HP, 0, 200);
+    fill(255, 0, 50); rect(width/2 - (200 - gw)/2, height-20, gw, 10, 5);
+  }
+}
+
+class Player {
+  constructor() { this.x = 50; this.y = 200; this.r = 7; this.history = []; }
+  update() { this.x = lerp(this.x, mouseX, 0.15); this.y = lerp(this.y, mouseY, 0.15); this.record(); }
+  autoDrive() { this.x += 4; this.record(); }
+  record() { this.history.unshift({x: this.x, y: this.y}); if (this.history.length > 100) this.history.pop(); }
+  display() {
+    let opt = min(floor(powerLevel / 2), 4);
+    for (let i = 0; i < opt; i++) { let p = this.getOptionPos(i); fill(opt >= 4 ? [255, 255, 100] : [255, 150, 0]); ellipse(p.x, p.y, 12, 12); }
+    fill(255); stroke(0, 200, 255); strokeWeight(2); triangle(this.x+25, this.y, this.x-15, this.y-12, this.x-15, this.y+12); noStroke();
+  }
+  getOptionPos(i) { let d = (i + 1) * 12; return this.history[min(d, this.history.length - 1)] || {x: this.x, y: this.y}; }
+  hits(e) { return dist(this.x, this.y, e.x, e.y) < this.r + (e.r || 5); }
+  collects(p) { return dist(this.x, this.y, p.x, p.y) < 25; }
+}
+
+class Enemy {
+  constructor() { this.x = width + 30; this.y = random(60, height - 40); this.r = 15; this.speed = random(2, 5); this.isRed = random(1) < 0.25; }
+  update() { this.x -= this.speed; this.y += sin(frameCount * 0.05) * 2; }
+  display() { fill(this.isRed ? '#ff3232' : '#aaaaaa'); rectMode(CENTER); rect(this.x, this.y, this.r * 2, this.r * 2, 4); }
+  bulletHits(b) { return dist(this.x, this.y, b.x, b.y) < this.r + 5; }
+}
+
+class Boss {
+  constructor() { this.x = width + 100; this.y = height/2; this.hp = BOSS_MAX_HP; this.hitTimer = 0; }
+  update() {
+    if (gameState === "PLAY") {
+      if (this.x > width - 130) this.x -= 0.8;
+      this.y += sin(frameCount * 0.03) * 2;
+      let rate = this.hp < BOSS_MAX_HP/2 ? 35 : 60;
+      if (frameCount % rate === 0) enemyBullets.push(new EnemyBullet(this.x - 40, this.y));
+    } else {
+      this.x += random(-4, 4); this.y += random(-4, 4);
+    }
+  }
+  display() {
+    push(); rectMode(CENTER); fill(this.hitTimer > 0 ? 255 : (gameState === "ENDING" ? [random(255), 100, 0] : 80));
+    if (this.hitTimer > 0) this.hitTimer--;
+    stroke(200, 0, 0); strokeWeight(2);
+    rect(this.x, this.y, 90, 130, 10); rect(this.x+25, this.y-45, 60, 40, 5); rect(this.x+25, this.y+45, 60, 40, 5);
+    fill(0, 200, 255, 180 + sin(frameCount * 0.1) * 75); stroke(255); ellipse(this.x-30, this.y, 40, 40);
+    pop();
+  }
+  weakPointHit(b) { return dist(b.x, b.y, this.x - 30, this.y) < 25; }
+  armorHit(b) { return b.x > this.x - 45 && b.x < this.x + 45 && abs(b.y - this.y) < 65; }
+}
+
+class Bullet { constructor(x,y,s) {this.x=x;this.y=y;this.s=s;} update(){this.x+=this.s;} display(){fill(255,255,0);noStroke();rect(this.x,this.y,20,4,2);} }
+class EnemyBullet { constructor(x,y){this.x=x;this.y=y;this.r=10;} update(){this.x-=5.5;} display(){fill(255,50,0);ellipse(this.x,this.y,20);fill(255,200,0);ellipse(this.x,this.y,12);} }
+class PowerUp { constructor(x,y){this.x=x;this.y=y;} update(){this.x-=2;} display(){fill(255,0,0);stroke(255);ellipse(this.x,this.y,22,16);noStroke();} }
+
+function resetGame() { score=0; life=3; powerLevel=0; enemies=[]; bullets=[]; enemyBullets=[]; powerUps=[]; boss=null; gameState="PLAY"; clearTimer=0; }
+function showGameOver() { fill(0,180); rect(width/2, height/2, width, height); fill(255, 50, 50); textAlign(CENTER); textSize(40); text("GAME OVER", width/2, height/2); }
+function showClear() { fill(0,220); rect(width/2, height/2, width, height); fill(255, 215, 0); textAlign(CENTER); textSize(40); text("MISSION COMPLETE", width/2, height/2-20); }
+</script>
+</body>
+</html>
